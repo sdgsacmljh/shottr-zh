@@ -122,9 +122,25 @@ if [ ! -f "$WORK_DIR/src/shottr_zh.m" ]; then
   WORK_DIR="$TMP_DIR/shottr-zh"
 fi
 
-for tool in clang python3 codesign otool lipo xattr ditto plutil spctl shasum; do
+for tool in python3 codesign xattr ditto plutil spctl shasum xcrun; do
   require_command "$tool" "缺少 ${tool}，请先运行: xcode-select --install"
 done
+
+# 关键：PATH 中可能存在第三方 shim（如 Swiftly 的 lipo/clang/otool），在 root
+# 环境下会因找不到 ~/.swiftly/config.json 而失败。一律用 xcrun 解析 Apple
+# 官方工具链绝对路径，避免误报架构缺失或编译失败。
+resolve_dev_tool() {
+  local name="$1" path
+  path="$(xcrun -f "$name" 2>/dev/null || true)"
+  if [ -z "$path" ] || [ ! -x "$path" ]; then
+    error "无法定位 Apple 开发工具 $name；请先运行: xcode-select --install"
+  fi
+  printf '%s\n' "$path"
+}
+XCRUN="$(command -v xcrun)"
+LIPO="$(resolve_dev_tool lipo)"
+OTOOL="$(resolve_dev_tool otool)"
+info "Apple 工具链: xcrun=$XCRUN lipo=$LIPO otool=$OTOOL"
 
 OS_VERSION="$(sw_vers -productVersion)"
 OS_MAJOR="${OS_VERSION%%.*}"
@@ -154,7 +170,7 @@ info "检测到 Shottr v$VERSION (build ${BUILD})，macOS ${OS_VERSION}，$HOST_
   error "仅支持 Shottr v$SUPPORTED_VERSION (build $BUILD_LABEL)。为避免损坏，其他版本不会继续"
 
 # 架构校验：保留 lipo 原始输出以便排障；arm64e 视为 arm64 家族
-ARCH_RAW="$(lipo -archs "$BIN" 2>&1)" || \
+ARCH_RAW="$("$LIPO" -archs "$BIN" 2>&1)" || \
   error "无法读取主程序架构 ($BIN): ${ARCH_RAW:-lipo 无输出}"
 APP_ARCHS="$(tr ',' ' ' <<<"$ARCH_RAW" | tr -s ' ')"
 info "主程序架构: $APP_ARCHS"
@@ -171,7 +187,7 @@ esac
 PATCH_MARKER="$APP_PATH/Contents/Resources/shottr_zh_backup_id"
 mkdir -p "$BACKUP_DIR"
 
-CURRENT_LOADS="$(otool -L "$BIN" 2>/dev/null || true)"
+CURRENT_LOADS="$("$OTOOL" -L "$BIN" 2>/dev/null || true)"
 if grep -Fq shottr_zh <<<"$CURRENT_LOADS"; then
   [ -f "$PATCH_MARKER" ] || \
     error "检测到旧版汉化但没有完整应用备份标识。请先从 https://shottr.cc 覆盖安装官方 v${SUPPORTED_VERSION}，再运行本脚本"
@@ -211,7 +227,7 @@ ROLLBACK_REQUIRED=1
 
 info "编译汉化动态库（arm64 + x86_64，最低 macOS ${MIN_MACOS_MAJOR}.0）…"
 mkdir -p "$WORK_DIR/build"
-clang -fobjc-arc -dynamiclib -arch arm64 -arch x86_64 \
+"$XCRUN" clang -fobjc-arc -dynamiclib -arch arm64 -arch x86_64 \
       -mmacosx-version-min="${MIN_MACOS_MAJOR}.0" \
       -framework AppKit -framework UserNotifications \
       -o "$WORK_DIR/build/shottr_zh.dylib" \
@@ -305,10 +321,10 @@ codesign --force --sign - \
 rm -f "$ENT_TMP" "$ENT_TMP.raw"
 codesign --verify --deep --strict "$APP_PATH" >/dev/null 2>&1 || error "应用签名校验失败"
 
-DYLIB_ARCHS="$(lipo -archs "$DYLIB")"
+DYLIB_ARCHS="$("$LIPO" -archs "$DYLIB")"
 grep -Fwq arm64 <<<"$DYLIB_ARCHS" || error "汉化库缺少 arm64 架构"
 grep -Fwq x86_64 <<<"$DYLIB_ARCHS" || error "汉化库缺少 x86_64 架构"
-LOAD_COUNT="$(otool -arch all -L "$BIN" | grep -Fc '@executable_path/../Frameworks/shottr_zh.dylib')"
+LOAD_COUNT="$("$OTOOL" -arch all -L "$BIN" | grep -Fc '@executable_path/../Frameworks/shottr_zh.dylib')"
 [ "$LOAD_COUNT" -eq 2 ] || error "汉化库未同时注入两个架构"
 
 # 用户已主动运行本地修改器，且修改前已验证官方 Team ID 与公证签名。

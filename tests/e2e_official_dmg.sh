@@ -7,6 +7,8 @@ BETA_PKG_URL="https://shottr.cc/dl/Shottr-1.10.0b.pkg"
 TMP_ROOT="$(mktemp -d)"
 MOUNT_POINT="$TMP_ROOT/mount"
 BACKUP_DIR="$TMP_ROOT/backups"
+LIPO="$(xcrun -f lipo)"
+OTOOL="$(xcrun -f otool)"
 
 cleanup() {
   set +e
@@ -24,8 +26,8 @@ assert_supported_app() {
   [ "$(plutil -extract CFBundleVersion raw -o - "$app/Contents/Info.plist")" = "$expected_build" ]
   codesign --verify --deep --strict "$app"
   spctl --assess --type execute "$app"
-  lipo -archs "$app/Contents/MacOS/Shottr" | grep -Fwq arm64
-  lipo -archs "$app/Contents/MacOS/Shottr" | grep -Fwq x86_64
+  "$LIPO" -archs "$app/Contents/MacOS/Shottr" | grep -Fwq arm64
+  "$LIPO" -archs "$app/Contents/MacOS/Shottr" | grep -Fwq x86_64
 }
 
 run_installer() {
@@ -75,8 +77,8 @@ exercise_app() {
   DICT="$app/Contents/Resources/zh_dict.plist"
   [ -f "$DYLIB" ]
   [ -f "$DICT" ]
-  [ "$(otool -arch all -L "$BIN" | grep -Fc '@executable_path/../Frameworks/shottr_zh.dylib')" -eq 2 ]
-  DYLIB_ARCHS="$(lipo -archs "$DYLIB")"
+  [ "$("$OTOOL" -arch all -L "$BIN" | grep -Fc '@executable_path/../Frameworks/shottr_zh.dylib')" -eq 2 ]
+  DYLIB_ARCHS="$("$LIPO" -archs "$DYLIB")"
   grep -Fwq arm64 <<<"$DYLIB_ARCHS"
   grep -Fwq x86_64 <<<"$DYLIB_ARCHS"
   DYLIB_BUILD="$(vtool -show-build "$DYLIB")"
@@ -105,11 +107,11 @@ exercise_app() {
   BACKUP_SHA="$(shasum -a 256 "$BACKUP_APP/Contents/MacOS/Shottr" | awk '{print $1}')"
   run_installer "$app"
   [ "$(shasum -a 256 "$BACKUP_APP/Contents/MacOS/Shottr" | awk '{print $1}')" = "$BACKUP_SHA" ]
-  [ "$(otool -arch all -L "$BIN" | grep -Fc '@executable_path/../Frameworks/shottr_zh.dylib')" -eq 2 ]
+  [ "$("$OTOOL" -arch all -L "$BIN" | grep -Fc '@executable_path/../Frameworks/shottr_zh.dylib')" -eq 2 ]
 
   run_uninstaller "$app"
 
-  FINAL_LOADS="$(otool -arch all -L "$BIN")"
+  FINAL_LOADS="$("$OTOOL" -arch all -L "$BIN")"
   if grep -Fq shottr_zh <<<"$FINAL_LOADS"; then
     echo "injected load command survived uninstall" >&2
     exit 1
