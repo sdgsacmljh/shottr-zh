@@ -153,9 +153,20 @@ info "检测到 Shottr v$VERSION (build ${BUILD})，macOS ${OS_VERSION}，$HOST_
 [ "$VERSION" = "$SUPPORTED_VERSION" ] && is_supported_build "$BUILD" || \
   error "仅支持 Shottr v$SUPPORTED_VERSION (build $BUILD_LABEL)。为避免损坏，其他版本不会继续"
 
-APP_ARCHS="$(lipo -archs "$BIN" 2>/dev/null || true)"
-grep -Fwq arm64 <<<"$APP_ARCHS" || error "官方程序缺少 arm64 架构"
-grep -Fwq x86_64 <<<"$APP_ARCHS" || error "官方程序缺少 x86_64 架构"
+# 架构校验：保留 lipo 原始输出以便排障；arm64e 视为 arm64 家族
+ARCH_RAW="$(lipo -archs "$BIN" 2>&1)" || \
+  error "无法读取主程序架构 ($BIN): ${ARCH_RAW:-lipo 无输出}"
+APP_ARCHS="$(tr ',' ' ' <<<"$ARCH_RAW" | tr -s ' ')"
+info "主程序架构: $APP_ARCHS"
+case " $APP_ARCHS " in
+  *" arm64 "*) : ;;
+  *" arm64e "*) : ;;
+  *) error "官方程序缺少 arm64 架构（lipo -archs 输出: $APP_ARCHS；路径: $BIN）" ;;
+esac
+case " $APP_ARCHS " in
+  *" x86_64 "*) : ;;
+  *) error "官方程序缺少 x86_64 架构（lipo -archs 输出: $APP_ARCHS；路径: $BIN）" ;;
+esac
 
 PATCH_MARKER="$APP_PATH/Contents/Resources/shottr_zh_backup_id"
 mkdir -p "$BACKUP_DIR"
