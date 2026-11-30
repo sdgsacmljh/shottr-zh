@@ -33,5 +33,5 @@ jobs:
           xcode-select -p
       - name: Mach-O unit tests
         run: python3 tests/test_inject_macho.py -v
-      - name: Official Shottr DMG end-to-end test
+      - name: Official Shottr builds end-to-end test (DMG + beta pkg)
         run: ./tests/e2e_official_dmg.sh

@@ -3,7 +3,7 @@
 set -euo pipefail
 
 SUPPORTED_VERSION="1.10.0"
-SUPPORTED_BUILD="152"
+SUPPORTED_BUILDS="152 153 154"
 BUNDLE_ID="cc.ffitch.shottr"
 SHOTTR_TEAM_ID="2Y683PRQWN"
 APP_PATH="${1:-/Applications/Shottr.app}"
@@ -16,6 +16,14 @@ info()  { printf '\033[1;34m[信息]\033[0m %s\n' "$*"; }
 ok()    { printf '\033[1;32m[完成]\033[0m %s\n' "$*"; }
 warn()  { printf '\033[1;33m[警告]\033[0m %s\n' "$*"; }
 error() { printf '\033[1;31m[错误]\033[0m %s\n' "$*" >&2; exit 1; }
+
+is_supported_build() {
+  local candidate="$1" b
+  for b in $SUPPORTED_BUILDS; do
+    [ "$candidate" = "$b" ] && return 0
+  done
+  return 1
+}
 
 validate_official_app() {
   target="$1"
@@ -42,12 +50,15 @@ fi
   error "这是旧版汉化且没有完整备份标识。请从 https://shottr.cc 覆盖安装官方 Shottr"
 BACKUP_ID="$(sed -n '1p' "$MARKER")"
 case "$BACKUP_ID" in
-  Shottr-${SUPPORTED_VERSION}-${SUPPORTED_BUILD}-*.app) ;;
+  Shottr-${SUPPORTED_VERSION}-*-*.app) ;;
   *) error "备份标识无效" ;;
 esac
 case "$BACKUP_ID" in
   *..*|*/*) error "备份标识包含非法路径" ;;
 esac
+rest="${BACKUP_ID#Shottr-${SUPPORTED_VERSION}-}"
+build="${rest%%-*}"
+is_supported_build "$build" || error "备份标识中的 build 不受支持: $build"
 BACKUP_APP="$BACKUP_DIR/$BACKUP_ID"
 validate_official_app "$BACKUP_APP"
 

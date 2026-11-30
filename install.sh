@@ -1,13 +1,14 @@
 #!/bin/bash
 #
 # shottr-zh — Shottr 一键汉化安装器
-# 支持：Shottr 1.10.0 (build 152)，macOS 15+，Intel / Apple Silicon
+# 支持：Shottr 1.10.0 (build 152/153/154)，macOS 15+，Intel / Apple Silicon
 #
 set -euo pipefail
 
 REPO_URL="${REPO_URL:-https://github.com/sdgsacmljh/shottr-zh.git}"
 SUPPORTED_VERSION="1.10.0"
-SUPPORTED_BUILD="152"
+SUPPORTED_BUILDS="152 153 154"
+BUILD_LABEL="$(printf '%s' "$SUPPORTED_BUILDS" | tr ' ' '/')"
 MIN_MACOS_MAJOR=15
 BUNDLE_ID="cc.ffitch.shottr"
 SHOTTR_TEAM_ID="2Y683PRQWN"
@@ -57,14 +58,27 @@ plist_value() {
   plutil -extract "$1" raw -o - "$2" 2>/dev/null
 }
 
+is_supported_build() {
+  local candidate="$1" b
+  for b in $SUPPORTED_BUILDS; do
+    [ "$candidate" = "$b" ] && return 0
+  done
+  return 1
+}
+
 validate_backup_id() {
   case "$1" in
-    Shottr-${SUPPORTED_VERSION}-${SUPPORTED_BUILD}-*.app) ;;
+    Shottr-${SUPPORTED_VERSION}-*-*.app) ;;
     *) error "备份标识无效，请重新安装官方 Shottr 后再试" ;;
   esac
   case "$1" in
     *..*|*/*) error "备份标识包含非法路径" ;;
   esac
+  # 形如 Shottr-1.10.0-<build>-<sha256>.app，build 必须受支持
+  local rest build
+  rest="${1#Shottr-${SUPPORTED_VERSION}-}"
+  build="${rest%%-*}"
+  is_supported_build "$build" || error "备份标识中的 build 不受支持: $build"
 }
 
 validate_official_app() {
@@ -136,8 +150,8 @@ BIN="$APP_PATH/Contents/MacOS/Shottr"
 VERSION="$(plist_value CFBundleShortVersionString "$PLIST" || true)"
 BUILD="$(plist_value CFBundleVersion "$PLIST" || true)"
 info "检测到 Shottr v$VERSION (build ${BUILD})，macOS ${OS_VERSION}，$HOST_ARCH"
-[ "$VERSION" = "$SUPPORTED_VERSION" ] && [ "$BUILD" = "$SUPPORTED_BUILD" ] || \
-  error "仅支持 Shottr v$SUPPORTED_VERSION (build $SUPPORTED_BUILD)。为避免损坏，其他版本不会继续"
+[ "$VERSION" = "$SUPPORTED_VERSION" ] && is_supported_build "$BUILD" || \
+  error "仅支持 Shottr v$SUPPORTED_VERSION (build $BUILD_LABEL)。为避免损坏，其他版本不会继续"
 
 APP_ARCHS="$(lipo -archs "$BIN" 2>/dev/null || true)"
 grep -Fwq arm64 <<<"$APP_ARCHS" || error "官方程序缺少 arm64 架构"
