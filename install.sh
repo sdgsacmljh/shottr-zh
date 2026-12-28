@@ -1,13 +1,14 @@
 #!/bin/bash
 #
 # shottr-zh — Shottr 一键汉化安装器
-# 支持：Shottr 1.9.1 (build 128)，macOS 15+，Intel / Apple Silicon
+# 支持：Shottr 1.10.0 (build 152/153/154)，macOS 15+，Intel / Apple Silicon
 #
 set -euo pipefail
 
 REPO_URL="${REPO_URL:-https://github.com/sdgsacmljh/shottr-zh.git}"
-SUPPORTED_VERSION="1.9.1"
-SUPPORTED_BUILD="128"
+SUPPORTED_VERSION="1.10.0"
+SUPPORTED_BUILDS="152 153 154"
+BUILD_LABEL="$(printf '%s' "$SUPPORTED_BUILDS" | tr ' ' '/')"
 MIN_MACOS_MAJOR=15
 BUNDLE_ID="cc.ffitch.shottr"
 SHOTTR_TEAM_ID="2Y683PRQWN"
@@ -57,14 +58,27 @@ plist_value() {
   plutil -extract "$1" raw -o - "$2" 2>/dev/null
 }
 
+is_supported_build() {
+  local candidate="$1" b
+  for b in $SUPPORTED_BUILDS; do
+    [ "$candidate" = "$b" ] && return 0
+  done
+  return 1
+}
+
 validate_backup_id() {
   case "$1" in
-    Shottr-${SUPPORTED_VERSION}-${SUPPORTED_BUILD}-*.app) ;;
+    Shottr-${SUPPORTED_VERSION}-*-*.app) ;;
     *) error "备份标识无效，请重新安装官方 Shottr 后再试" ;;
   esac
   case "$1" in
     *..*|*/*) error "备份标识包含非法路径" ;;
   esac
+  # 形如 Shottr-1.10.0-<build>-<sha256>.app，build 必须受支持
+  local rest build
+  rest="${1#Shottr-${SUPPORTED_VERSION}-}"
+  build="${rest%%-*}"
+  is_supported_build "$build" || error "备份标识中的 build 不受支持: $build"
 }
 
 validate_official_app() {
@@ -88,7 +102,7 @@ restore_app() {
   rm -f "$APP_PATH/Contents/Resources/zh_dict.plist"
   rm -f "$APP_PATH/Contents/Resources/shottr_zh_backup_id"
   if [ ! -d "$backup/Contents/Frameworks" ]; then
-    rmdir "$APP_PATH/Contents/Frameworks" >/dev/null 2>&1 || true
+    rm -rf "$APP_PATH/Contents/Frameworks" >/dev/null 2>&1 || true
   fi
 }
 
@@ -108,9 +122,25 @@ if [ ! -f "$WORK_DIR/src/shottr_zh.m" ]; then
   WORK_DIR="$TMP_DIR/shottr-zh"
 fi
 
-for tool in clang python3 codesign otool lipo xattr ditto plutil spctl shasum; do
+for tool in python3 codesign xattr ditto plutil spctl shasum xcrun; do
   require_command "$tool" "缺少 ${tool}，请先运行: xcode-select --install"
 done
+
+# 关键：PATH 中可能存在第三方 shim（如 Swiftly 的 lipo/clang/otool），在 root
+# 环境下会因找不到 ~/.swiftly/config.json 而失败。一律用 xcrun 解析 Apple
+# 官方工具链绝对路径，避免误报架构缺失或编译失败。
+resolve_dev_tool() {
+  local name="$1" path
+  path="$(xcrun -f "$name" 2>/dev/null || true)"
+  if [ -z "$path" ] || [ ! -x "$path" ]; then
+    error "无法定位 Apple 开发工具 $name；请先运行: xcode-select --install"
+  fi
+  printf '%s\n' "$path"
+}
+XCRUN="$(command -v xcrun)"
+LIPO="$(resolve_dev_tool lipo)"
+OTOOL="$(resolve_dev_tool otool)"
+info "Apple 工具链: xcrun=$XCRUN lipo=$LIPO otool=$OTOOL"
 
 OS_VERSION="$(sw_vers -productVersion)"
 OS_MAJOR="${OS_VERSION%%.*}"
@@ -136,17 +166,28 @@ BIN="$APP_PATH/Contents/MacOS/Shottr"
 VERSION="$(plist_value CFBundleShortVersionString "$PLIST" || true)"
 BUILD="$(plist_value CFBundleVersion "$PLIST" || true)"
 info "检测到 Shottr v$VERSION (build ${BUILD})，macOS ${OS_VERSION}，$HOST_ARCH"
-[ "$VERSION" = "$SUPPORTED_VERSION" ] && [ "$BUILD" = "$SUPPORTED_BUILD" ] || \
-  error "仅支持 Shottr v$SUPPORTED_VERSION (build $SUPPORTED_BUILD)。为避免损坏，其他版本不会继续"
+[ "$VERSION" = "$SUPPORTED_VERSION" ] && is_supported_build "$BUILD" || \
+  error "仅支持 Shottr v$SUPPORTED_VERSION (build $BUILD_LABEL)。为避免损坏，其他版本不会继续"
 
-APP_ARCHS="$(lipo -archs "$BIN" 2>/dev/null || true)"
-grep -Fwq arm64 <<<"$APP_ARCHS" || error "官方程序缺少 arm64 架构"
-grep -Fwq x86_64 <<<"$APP_ARCHS" || error "官方程序缺少 x86_64 架构"
+# 架构校验：保留 lipo 原始输出以便排障；arm64e 视为 arm64 家族
+ARCH_RAW="$("$LIPO" -archs "$BIN" 2>&1)" || \
+  error "无法读取主程序架构 ($BIN): ${ARCH_RAW:-lipo 无输出}"
+APP_ARCHS="$(tr ',' ' ' <<<"$ARCH_RAW" | tr -s ' ')"
+info "主程序架构: $APP_ARCHS"
+case " $APP_ARCHS " in
+  *" arm64 "*) : ;;
+  *" arm64e "*) : ;;
+  *) error "官方程序缺少 arm64 架构（lipo -archs 输出: $APP_ARCHS；路径: $BIN）" ;;
+esac
+case " $APP_ARCHS " in
+  *" x86_64 "*) : ;;
+  *) error "官方程序缺少 x86_64 架构（lipo -archs 输出: $APP_ARCHS；路径: $BIN）" ;;
+esac
 
 PATCH_MARKER="$APP_PATH/Contents/Resources/shottr_zh_backup_id"
 mkdir -p "$BACKUP_DIR"
 
-CURRENT_LOADS="$(otool -L "$BIN" 2>/dev/null || true)"
+CURRENT_LOADS="$("$OTOOL" -L "$BIN" 2>/dev/null || true)"
 if grep -Fq shottr_zh <<<"$CURRENT_LOADS"; then
   [ -f "$PATCH_MARKER" ] || \
     error "检测到旧版汉化但没有完整应用备份标识。请先从 https://shottr.cc 覆盖安装官方 v${SUPPORTED_VERSION}，再运行本脚本"
@@ -186,7 +227,7 @@ ROLLBACK_REQUIRED=1
 
 info "编译汉化动态库（arm64 + x86_64，最低 macOS ${MIN_MACOS_MAJOR}.0）…"
 mkdir -p "$WORK_DIR/build"
-clang -fobjc-arc -dynamiclib -arch arm64 -arch x86_64 \
+"$XCRUN" clang -fobjc-arc -dynamiclib -arch arm64 -arch x86_64 \
       -mmacosx-version-min="${MIN_MACOS_MAJOR}.0" \
       -framework AppKit -framework UserNotifications \
       -o "$WORK_DIR/build/shottr_zh.dylib" \
@@ -209,15 +250,81 @@ python3 "$WORK_DIR/tools/inject_macho.py" "$BIN" \
 
 info "本地重新签名并验证…"
 codesign --force --sign - "$DYLIB" >/dev/null 2>&1 || error "动态库签名失败"
+
+# 提取官方原版授权并追加 disable-library-validation：本地 ad-hoc 重签后，强化运行时
+# 仍按原 designated requirement 校验被加载的汉化库（同为 ad-hoc），会导致 dyld 报
+# “different Team IDs” 并在启动时崩溃。关闭库校验后，ad-hoc 汉化库才能被正常加载。
+ENT_TMP="$(mktemp -t shottr_zh_ent.XXXXXX.plist)"
+if codesign -d --entitlements - "$APP_PATH" 2>/dev/null > "$ENT_TMP.raw" && [ -s "$ENT_TMP.raw" ]; then
+  python3 - "$ENT_TMP.raw" "$ENT_TMP" <<'PY'
+import sys, plistlib, re
+def parse_human(text):
+    lines = text.splitlines(); root = {}
+    stack = [(-1, root, None)]
+    for raw in lines:
+        if not raw.strip(): continue
+        ind = len(raw) - len(raw.lstrip('\t')); c = raw.strip()
+        while len(stack) > 1 and stack[-1][0] > ind: stack.pop()
+        if c == '[Dict]':
+            if len(stack) == 1 and stack[-1][2] is None:
+                stack.append((ind, root, None))
+            else:
+                d = {}; _, cont, key = stack[-1]
+                if isinstance(cont, dict) and key is not None: cont[key] = d
+                elif isinstance(cont, list): cont.append(d)
+                stack.append((ind, d, None))
+        elif c == '[Array]':
+            a = []; _, cont, key = stack[-1]
+            if isinstance(cont, dict) and key is not None: cont[key] = a
+            elif isinstance(cont, list): cont.append(a)
+            stack.append((ind, a, None))
+        elif c.startswith('[Key]'):
+            stack[-1] = (stack[-1][0], stack[-1][1], c[5:].strip())
+        elif c == '[Value]':
+            pass
+        else:
+            m = re.match(r'\[(\w+)\]\s?(.*)', c)
+            if not m: continue
+            typ, data = m.group(1), m.group(2)
+            if typ == 'Bool': v = (data.strip() == 'true')
+            elif typ == 'Int': v = int(data.strip())
+            elif typ == 'Real': v = float(data.strip())
+            else: v = data
+            cont, key = stack[-1][1], stack[-1][2]
+            if isinstance(cont, dict) and key is not None:
+                cont[key] = v; stack[-1] = (stack[-1][0], cont, None)
+            elif isinstance(cont, list): cont.append(v)
+    return root
+try:
+    d = parse_human(open(sys.argv[1]).read())
+except Exception:
+    d = {}
+if not isinstance(d, dict): d = {}
+d['com.apple.security.cs.disable-library-validation'] = True
+d['com.apple.security.cs.allow-unsigned-executable-memory'] = True
+plistlib.dump(d, open(sys.argv[2], 'wb'))
+PY
+else
+  cat > "$ENT_TMP" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>com.apple.security.cs.disable-library-validation</key><true/>
+<key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/>
+</dict></plist>
+PLIST
+fi
 codesign --force --sign - \
-  --preserve-metadata=identifier,entitlements,flags,runtime \
+  --entitlements "$ENT_TMP" \
+  --preserve-metadata=identifier,flags,runtime \
   "$APP_PATH" >/dev/null 2>&1 || error "应用签名失败"
+rm -f "$ENT_TMP" "$ENT_TMP.raw"
 codesign --verify --deep --strict "$APP_PATH" >/dev/null 2>&1 || error "应用签名校验失败"
 
-DYLIB_ARCHS="$(lipo -archs "$DYLIB")"
+DYLIB_ARCHS="$("$LIPO" -archs "$DYLIB")"
 grep -Fwq arm64 <<<"$DYLIB_ARCHS" || error "汉化库缺少 arm64 架构"
 grep -Fwq x86_64 <<<"$DYLIB_ARCHS" || error "汉化库缺少 x86_64 架构"
-LOAD_COUNT="$(otool -arch all -L "$BIN" | grep -Fc '@executable_path/../Frameworks/shottr_zh.dylib')"
+LOAD_COUNT="$("$OTOOL" -arch all -L "$BIN" | grep -Fc '@executable_path/../Frameworks/shottr_zh.dylib')"
 [ "$LOAD_COUNT" -eq 2 ] || error "汉化库未同时注入两个架构"
 
 # 用户已主动运行本地修改器，且修改前已验证官方 Team ID 与公证签名。
